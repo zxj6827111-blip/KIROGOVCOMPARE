@@ -1305,10 +1305,17 @@ export class LlmJobRunner {
       try {
         // Phase 3: the visual remedy also gets Channel B's disagreement and the pdfjs border
         // audit, because a missing or mis-gridded table produces no FAIL item at all — the old
-        // trigger could not see it. Skipped entirely when the dual channel is off.
+        // trigger could not see it. Both signals are derived only when the dual channel is on:
+        // border_missing alone marks every table suspect, so leaving it ungated would grow the
+        // review queue (and its vision calls) even with PDF_DUAL_CHANNEL_MODE=off.
+        const dualChannelEnabled = isDualChannelEnabled();
         const signals = {
-          visualBorderMissing: Boolean((currentResult.parsedJson as any)?.visual_audit?.visual_border_missing),
-          dualChannel: isDualChannelEnabled() ? await pdfDualChannelService.loadLatestRecord(job.version_id) : null,
+          visualBorderMissing:
+            dualChannelEnabled &&
+            Boolean((currentResult.parsedJson as any)?.visual_audit?.visual_border_missing),
+          dualChannel: dualChannelEnabled
+            ? await pdfDualChannelService.loadLatestRecord(job.version_id)
+            : null,
         };
         const queuedCount = await visionReviewService.enqueueForConsistencyItems(
           job.report_id,

@@ -283,4 +283,30 @@ describe('VisionReviewService enqueue honours the new signals', () => {
         const reason = JSON.stringify(insert.params);
         expect(reason).toContain('dual_channel_conflict:table_3');
     });
+
+    it('queues nothing for the signal shape the runner passes when the mode is off', async () => {
+        await expect(
+            service.enqueueForConsistencyItems(5, 9, [], false, {
+                visualBorderMissing: false,
+                dualChannel: null,
+            })
+        ).resolves.toBe(0);
+        expect(inserts.filter((entry) => entry.sql.includes('table_visual_reviews'))).toHaveLength(0);
+    });
+});
+
+describe('LlmJobRunner Phase 3 signals are gated by the dual-channel mode (source structure)', () => {
+    const source = fs.readFileSync(path.join(process.cwd(), 'src/services/LlmJobRunner.ts'), 'utf8');
+
+    it('derives neither signal when the dual channel is off', () => {
+        expect(source).toContain('const dualChannelEnabled = isDualChannelEnabled();');
+        expect(source).toMatch(/visualBorderMissing:\s*dualChannelEnabled\s*&&/);
+        expect(source).toMatch(/dualChannel:\s*dualChannelEnabled\s*\?/);
+    });
+
+    it('no longer reads visual_border_missing unconditionally', () => {
+        // border_missing on its own marks all three tables suspect, so an ungated read would
+        // grow the review queue — and its vision calls — with the feature switched off.
+        expect(source).not.toMatch(/visualBorderMissing:\s*Boolean\(/);
+    });
 });

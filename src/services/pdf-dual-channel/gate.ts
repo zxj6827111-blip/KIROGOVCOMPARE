@@ -52,12 +52,6 @@ export interface GateDecision {
     action: 'accept_candidate' | 'use_llm';
     reason: string;
     checks: GateChecks;
-}
-
-export interface GateDecision {
-    action: 'accept_candidate' | 'use_llm';
-    reason: string;
-    checks: GateChecks;
     /** False when no Channel A reference existed, i.e. the A/B cell compare was skipped. */
     referenceUsed: boolean;
 }
