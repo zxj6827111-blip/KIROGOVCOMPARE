@@ -63,6 +63,34 @@ apt install -y fonts-liberation libatk1.0-0 libatk-bridge2.0-0 \
     fonts-noto-cjk fonts-noto-cjk-extra
 ```
 
+#### 安装 PDF 双通道 Channel B 依赖（可选组件）
+
+Channel B 用 pdfplumber 按矢量线框独立还原表格格子，与既有 pdfjs 通道互验。**它是可选组件**：
+缺失时 `extractLattice` 返回 `python_unavailable`，解析自动退回单通道，不影响入库。
+但若不安装，`PDF_DUAL_CHANNEL_MODE` 开成 shadow/enforce 也不会有任何收益。
+
+生产是 **PM2 裸进程**（`pm2 jlist` → `kirogovcompare-backend`，cwd `/opt/KIROGOVCOMPARE`），
+不是容器，所以 **Dockerfile 里的 venv 步骤对生产无效**，必须在宿主机上装：
+
+```bash
+# 注意：机器上 apt 的 node 是 v12，生产实际跑的是 nvm 的 v20，别用错
+apt install -y python3.10 python3.10-venv     # 只有 python3.10-dev 是不够的，venv 需要 ensurepip
+cd /opt/KIROGOVCOMPARE
+python3.10 -m venv .venv-pdf
+
+# 必须显式指定公网镜像：本机 pip 默认源是 VPC 内网镜像
+# (http://mirrors.cloud.aliyuncs.com/pypi/simple/)，它没有收录 pdfplumber，
+# 不加 -i 会报 "Could not find a version that satisfies the requirement pdfplumber"
+.venv-pdf/bin/pip install -i https://mirrors.aliyun.com/pypi/simple/ pdfplumber==0.11.10
+
+# 冒烟：必须看到 "ok": true，且表三所在页 strategy 为 lattice
+.venv-pdf/bin/python scripts/pdf_lattice_extract.py \
+  /opt/KIROGOVCOMPARE/tests/fixtures/annual-report/shanghai-office-2025-official-sample.pdf | head -c 200
+```
+
+装完在 `.env` 里指向它（见下方环境变量清单），然后 `pm2 restart kirogovcompare-backend`。
+venv 约 150–250MB，峰值内存 <200MB，是**短命进程**（每份 PDF spawn 一次、数秒退出），不是常驻服务。
+
 ### 第三步：配置 PostgreSQL 数据库
 
 ```bash
@@ -178,6 +206,9 @@ npm run build
 sudo apt update
 sudo apt install -y nodejs npm postgresql redis-server nginx git
 
+# PDF 双通道 Channel B（可选，缺失时自动降级为单通道）
+sudo apt install -y python3.10 python3.10-venv
+
 # 或使用 Docker
 sudo apt install -y docker.io docker-compose
 ```
@@ -253,6 +284,31 @@ GOOGLE_API_KEY=YOUR_GEMINI_API_KEY  # Gemini API Key
 LLM_FALLBACK_PROVIDER=glm
 LLM_FALLBACK_MODEL=glm-4-plus
 GLM_API_KEY=YOUR_GLM_API_KEY        # 智谱 API Key
+
+# PDF 双通道（Channel B: pdfplumber sidecar，与既有 pdfjs 通道互验）
+# MODE 是唯一的回滚开关：无法识别的值（含空）一律按 off 处理，
+# off 时 Channel B 不启动、Phase 3 的 border_missing 触发也不生效，行为与本功能上线前一致。
+#   off     - 默认，完全不跑
+#   shadow  - 跑并记录到 parse_runs.dual_channel_json，解析结果不变
+#   enforce - 通过全部门禁的候选直接 accepted，不调用大模型
+PDF_DUAL_CHANNEL_MODE=off
+PDF_DUAL_CHANNEL_VERSION=v1
+PDF_DUAL_CHANNEL_MIN_CONFIDENCE=0.99
+
+# sidecar 进程控制。留空则回退到 python3 与仓库根目录的 scripts/pdf_lattice_extract.py
+PDF_LATTICE_ENGINE=pdfplumber
+PDF_LATTICE_PYTHON_PATH=/opt/KIROGOVCOMPARE/.venv-pdf/bin/python3
+PDF_LATTICE_SCRIPT_PATH=
+PDF_LATTICE_TIMEOUT_MS=60000
+PDF_LATTICE_MAX_CONCURRENCY=2
+
+# Phase 3：视觉（OCR）修复只在重跑勾稽后 FAIL 清零才自动采纳。
+# 默认关：修复仍进人工待审队列，确认后才写库。
+PDF_VISION_AUTO_ADOPT=0
+
+# 注意：升级 Channel B 的映射逻辑后，只 bump PDF_DUAL_CHANNEL_VERSION 是不够的——
+# 它不参与解析指纹，指纹复用短路会在双通道判定之前就返回旧的 accepted 结果。
+# 必须同时 bump LLM_PARSER_VERSION，否则新逻辑对存量版本不会生效。
 
 # 日志
 LOG_LEVEL=info
